@@ -4,20 +4,22 @@ param(
     [string]$Iscc = "",
     [string]$OutDir = ""
 )
+# Builds dist\ScanToPdf-Setup-<version>.exe with Inno Setup (ISCC.exe).
+# This script is ASCII-only so it works in Windows PowerShell 5.1 without BOM issues.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
 if (-not $Version) {
     $cargo = Get-Content (Join-Path $root 'Cargo.toml') -Raw -Encoding UTF8
-    if ($cargo -match '(?m)^version\s*=\s*"([^"]+)"') { $Version = $Matches[1] } else { throw 'Не удалось определить версию из Cargo.toml' }
+    if ($cargo -match '(?m)^version\s*=\s*"([^"]+)"') { $Version = $Matches[1] } else { throw 'Cannot detect version in Cargo.toml' }
 }
 if (-not $Exe) {
     foreach ($c in @((Join-Path $root 'dist\ScanToPdf.exe'), (Join-Path $root 'target\release\ScanToPdf.exe'))) {
         if (Test-Path $c) { $Exe = $c; break }
     }
-    if (-not $Exe) { throw 'Не найден ScanToPdf.exe. Сначала соберите проект: cargo build --release' }
+    if (-not $Exe) { throw 'ScanToPdf.exe not found. Build the project first: cargo build --release' }
 }
-if (-not (Test-Path $Exe)) { throw "Не найден exe: $Exe" }
+if (-not (Test-Path $Exe)) { throw "Exe not found: $Exe" }
 $Exe = (Resolve-Path $Exe).Path
 if (-not $OutDir) { $OutDir = Join-Path $root 'dist' }
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
@@ -33,10 +35,10 @@ if (-not $Iscc) {
     foreach ($c in $cands) { if ($c -and (Test-Path $c)) { $Iscc = $c; break } }
 }
 if (-not $Iscc -or -not (Test-Path $Iscc)) {
-    throw 'Не найден ISCC.exe (компилятор Inno Setup). Установите Inno Setup 7 или укажите -Iscc <путь>.'
+    throw 'ISCC.exe (Inno Setup compiler) not found. Install Inno Setup 7 or pass -Iscc <path>.'
 }
 
 & $Iscc "/DMyAppVersion=$Version" "/DSourceExe=$Exe" "/DOutputDir=$OutDir" (Join-Path $PSScriptRoot 'ScanToPdf.iss')
-if ($LASTEXITCODE -ne 0) { throw "ISCC завершился с кодом $LASTEXITCODE" }
+if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 $setup = Join-Path $OutDir "ScanToPdf-Setup-$Version.exe"
-if (Test-Path $setup) { Write-Output "Установщик готов: $setup" } else { throw "Установщик не создан: $setup" }
+if (Test-Path $setup) { Write-Output "Installer built: $setup" } else { throw "Installer was not created: $setup" }
