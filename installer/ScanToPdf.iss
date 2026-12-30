@@ -21,6 +21,7 @@
   #define SetupSuffix ""
 #endif
 
+
 #define MyAppName "ScanToPdf"
 #define MyAppPublisher "lexxkrt"
 #define MyAppURL "https://github.com/lexxkrt/ScanToPdf"
@@ -46,7 +47,10 @@ DisableProgramGroupPage=yes
 ; run the installer silently under the current user.
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
-OutputBaseFilename=ScanToPdf-Setup-{#MyAppVersion}{#SetupSuffix}
+; x64:   ScanToPdf-Setup-<version>.exe
+; win32: ScanToPdf-Setup-win32-<version>.exe  (sorts after the x64 installer, so older
+;        versions of the app that did not know about architectures still pick the x64 one)
+OutputBaseFilename=ScanToPdf-Setup{#SetupSuffix}-{#MyAppVersion}
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}

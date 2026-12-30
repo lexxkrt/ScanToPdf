@@ -571,7 +571,7 @@ mod tests {
         let json = r#"{
             "tag_name": "v1.3.0",
             "assets": [
-                {"name": "ScanToPdf-Setup-1.3.0-win32.exe", "size": 7, "browser_download_url": "https://example.com/setup32.exe"},
+                {"name": "ScanToPdf-Setup-win32-1.3.0.exe", "size": 7, "browser_download_url": "https://example.com/setup32.exe"},
                 {"name": "ScanToPdf-win32.exe", "size": 19, "browser_download_url": "https://example.com/app32.exe"},
                 {"name": "ScanToPdf-Setup-1.3.0.exe", "size": 8, "browser_download_url": "https://example.com/setup64.exe"},
                 {"name": "ScanToPdf.exe", "size": 20, "browser_download_url": "https://example.com/app64.exe"}
@@ -580,7 +580,7 @@ mod tests {
         let x64 = parse_release_for_arch(json, "1.0.0", false).unwrap().unwrap();
         assert_eq!(x64.asset_name, "ScanToPdf-Setup-1.3.0.exe");
         let x86 = parse_release_for_arch(json, "1.0.0", true).unwrap().unwrap();
-        assert_eq!(x86.asset_name, "ScanToPdf-Setup-1.3.0-win32.exe");
+        assert_eq!(x86.asset_name, "ScanToPdf-Setup-win32-1.3.0.exe");
 
         // Если для нужной разрядности установщика нет, берётся подходящий exe, а не чужой установщик.
         let only_portable = r#"{

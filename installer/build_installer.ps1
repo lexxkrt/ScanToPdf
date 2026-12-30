@@ -6,12 +6,12 @@ param(
     [ValidateSet('x64', 'win32')]
     [string]$Arch = 'x64'
 )
-# Builds dist\ScanToPdf-Setup-<version>[-win32].exe with Inno Setup (ISCC.exe).
+# Builds dist\ScanToPdf-Setup-<version>.exe (x64) or dist\ScanToPdf-Setup-win32-<version>.exe (win32) with Inno Setup (ISCC.exe).
 # This script is ASCII-only so it works in Windows PowerShell 5.1 without BOM issues.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$suffix = ''
-if ($Arch -eq 'win32') { $suffix = '-win32' }
+$setupPrefix = 'ScanToPdf-Setup-'
+if ($Arch -eq 'win32') { $setupPrefix = 'ScanToPdf-Setup-win32-' }
 
 if (-not $Version) {
     $cargo = Get-Content (Join-Path $root 'Cargo.toml') -Raw -Encoding UTF8
@@ -51,5 +51,5 @@ if (-not $Iscc -or -not (Test-Path $Iscc)) {
 
 & $Iscc "/DMyAppVersion=$Version" "/DSourceExe=$Exe" "/DOutputDir=$OutDir" "/DArch=$Arch" (Join-Path $PSScriptRoot 'ScanToPdf.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
-$setup = Join-Path $OutDir "ScanToPdf-Setup-$Version$suffix.exe"
+$setup = Join-Path $OutDir "$setupPrefix$Version.exe"
 if (Test-Path $setup) { Write-Output "Installer built: $setup" } else { throw "Installer was not created: $setup" }
