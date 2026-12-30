@@ -11,15 +11,6 @@
 #ifndef OutputDir
   #define OutputDir "..\dist"
 #endif
-; Target architecture: "x64" (default) or "win32" (32-bit x86 build).
-#ifndef Arch
-  #define Arch "x64"
-#endif
-#if Arch == "win32"
-  #define SetupSuffix "-win32"
-#else
-  #define SetupSuffix ""
-#endif
 
 
 #define MyAppName "ScanToPdf"
@@ -47,22 +38,15 @@ DisableProgramGroupPage=yes
 ; run the installer silently under the current user.
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
-; x64:   ScanToPdf-Setup-<version>.exe
-; win32: ScanToPdf-Setup-win32-<version>.exe  (sorts after the x64 installer, so older
-;        versions of the app that did not know about architectures still pick the x64 one)
-OutputBaseFilename=ScanToPdf-Setup{#SetupSuffix}-{#MyAppVersion}
+OutputBaseFilename=ScanToPdf-Setup-{#MyAppVersion}
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-#if Arch == "win32"
-ArchitecturesAllowed=x86compatible
-#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-#endif
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
