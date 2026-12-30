@@ -9,6 +9,7 @@ mod image_edit;
 mod logging;
 mod model;
 mod paths;
+mod pdf_split;
 mod preview;
 mod scan;
 mod ui;

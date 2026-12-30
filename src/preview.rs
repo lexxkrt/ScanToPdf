@@ -3,7 +3,7 @@ use std::io::BufReader;
 use std::path::Path;
 
 use image::{DynamicImage, ImageDecoder, ImageReader};
-use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+use windows::Data::Pdf::{PdfDocument, PdfPage, PdfPageRenderOptions};
 use windows::Graphics::Imaging::BitmapEncoder;
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
@@ -121,6 +121,67 @@ fn render_pdf_page_inner(pdf_path: &Path, page_index: usize, target_width: u32) 
     if target_h > max_dim * 2 {
         target_h = max_dim * 2;
     }
+    let bitmap = render_page_to_bitmap(&page, target_w, target_h)?;
+    let _ = page.Close();
+    Ok(bitmap)
+}
+
+/// Рендерит страницу PDF с разрешением `dpi` (например, 300 DPI — для разбора PDF
+/// на отдельные JPG-страницы). Размеры страницы берутся из её физического размера.
+pub fn render_pdf_page_at_dpi(
+    pdf_path: &Path,
+    page_index: usize,
+    dpi: u32,
+) -> Result<PreviewBitmap, String> {
+    let abs = winrt_path(pdf_path);
+    render_pdf_page_dpi_inner(&abs, page_index, dpi).map_err(|e| {
+        format!(
+            "Не удалось отобразить страницу PDF «{}»: {e}",
+            file_name_lossy(pdf_path)
+        )
+    })
+}
+
+fn render_pdf_page_dpi_inner(
+    pdf_path: &Path,
+    page_index: usize,
+    dpi: u32,
+) -> Result<PreviewBitmap, windows::core::Error> {
+    ensure_com();
+    let path_h = HSTRING::from(pdf_path.to_string_lossy().as_ref());
+    let file = pollster::block_on(StorageFile::GetFileFromPathAsync(&path_h)?.into_future())?;
+    let doc = pollster::block_on(PdfDocument::LoadFromFileAsync(&file)?.into_future())?;
+    let count = doc.PageCount()? as usize;
+    if page_index >= count {
+        return Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_INVALIDARG,
+            format!("страница {} отсутствует (всего {count})", page_index + 1),
+        ));
+    }
+    let page = doc.GetPage(page_index as u32)?;
+    let size = page.Size()?;
+    let scale = dpi.clamp(72, 600) as f32 / 96.0;
+    let max_dim: f32 = 4096.0;
+    let mut w = (size.Width * scale).round().max(1.0);
+    let mut h = (size.Height * scale).round().max(1.0);
+    let longest = w.max(h);
+    if longest > max_dim {
+        let k = max_dim / longest;
+        w *= k;
+        h *= k;
+    }
+    let target_w = (w.round() as u32).clamp(48, 4096);
+    let target_h = (h.round() as u32).clamp(48, 4096);
+    let bitmap = render_page_to_bitmap(&page, target_w, target_h)?;
+    let _ = page.Close();
+    Ok(bitmap)
+}
+
+fn render_page_to_bitmap(
+    page: &PdfPage,
+    target_w: u32,
+    target_h: u32,
+) -> Result<PreviewBitmap, windows::core::Error> {
     let options = PdfPageRenderOptions::new()?;
     options.SetDestinationWidth(target_w)?;
     options.SetDestinationHeight(target_h)?;
@@ -140,7 +201,6 @@ fn render_pdf_page_inner(pdf_path: &Path, page_index: usize, target_width: u32) 
     let mut buffer = vec![0u8; len as usize];
     reader.ReadBytes(&mut buffer)?;
     let _ = reader.Close();
-    let _ = page.Close();
     let image = image::load_from_memory(&buffer).map_err(|e| {
         windows::core::Error::new(
             windows::Win32::Foundation::E_FAIL,

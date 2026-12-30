@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -20,6 +20,7 @@ use crate::formats::{
     IMAGE_EXTENSIONS, ItemKind, WORD_EXTENSIONS,
 };
 use crate::image_edit;
+use crate::pdf_split;
 use crate::updater::{self, UpdateInfo};
 use crate::model::{CompressionLevel, ScanColor, Settings, ThemeMode};
 use crate::paths::AppPaths;
@@ -150,6 +151,19 @@ enum UpdateMsg {
     DownloadDone(Result<PathBuf, String>),
 }
 
+/// Задание на разбор PDF по страницам в JPG.
+struct SplitJob {
+    item_id: u64,
+    path: PathBuf,
+    dest_dir: PathBuf,
+    stem: String,
+}
+
+struct SplitResult {
+    item_id: u64,
+    result: Result<Vec<pdf_split::SplitPage>, String>,
+}
+
 struct ActiveScan {
     run_id: u64,
     mode: ScanMode,
@@ -264,6 +278,8 @@ enum ListCmd {
     Down(u64),
     Remove(u64),
     Move { id: u64, target: usize },
+    /// Разобрать PDF на страницы-JPG и заменить им элемент списка.
+    SplitPdf(u64),
 }
 
 #[derive(Clone)]
@@ -275,6 +291,8 @@ enum ThumbVisual {
 
 struct RowModel {
     id: u64,
+    kind: ItemKind,
+    splitting: bool,
     name: String,
     badge: String,
     badge_bg: Color32,
@@ -353,6 +371,10 @@ pub struct ScanToPdfApp {
     update_dismissed: Option<String>,
     update_pending_manual: bool,
     update_next_check: Instant,
+
+    split_job_tx: mpsc::Sender<SplitJob>,
+    split_res_rx: mpsc::Receiver<SplitResult>,
+    split_pending: HashSet<u64>,
 
     drag: Option<DragState>,
     row_rects: Vec<(u64, Rect)>,
@@ -558,6 +580,32 @@ impl ScanToPdfApp {
                 });
         }
 
+        let (split_job_tx, split_job_rx) = mpsc::channel::<SplitJob>();
+        let (split_res_tx, split_res_rx) = mpsc::channel::<SplitResult>();
+        {
+            let _ = thread::Builder::new()
+                .name("pdf-split".into())
+                .spawn(move || {
+                    while let Ok(job) = split_job_rx.recv() {
+                        let result = pdf_split::split_pdf_to_jpegs(
+                            &job.path,
+                            &job.dest_dir,
+                            &job.stem,
+                            pdf_split::SPLIT_DPI,
+                        );
+                        if split_res_tx
+                            .send(SplitResult {
+                                item_id: job.item_id,
+                                result,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+        }
+
         let (scan_tx, scan_rx) = mpsc::channel::<ScanMsg>();
         let (export_tx, export_rx) = mpsc::channel::<ExportMsg>();
         let (scanner_tx, scanner_rx) = mpsc::channel();
@@ -608,6 +656,9 @@ impl ScanToPdfApp {
             update_dismissed: None,
             update_pending_manual: false,
             update_next_check: Instant::now() + Duration::from_secs(6 * 60 * 60),
+            split_job_tx,
+            split_res_rx,
+            split_pending: HashSet::new(),
             drag: None,
             row_rects: Vec::new(),
             format: ExportFormat::Folder,
@@ -1269,6 +1320,7 @@ impl ScanToPdfApp {
                 self.items.insert(insert_at, item);
                 ctx.request_repaint();
             }
+            ListCmd::SplitPdf(id) => self.request_pdf_split(id, ctx),
         }
     }
 
@@ -1349,6 +1401,8 @@ impl ScanToPdfApp {
             };
             rows.push(RowModel {
                 id: item.id,
+                kind: item.kind,
+                splitting: self.split_pending.contains(&item.id),
                 name,
                 badge,
                 badge_bg,
@@ -1620,6 +1674,139 @@ impl ScanToPdfApp {
             ctx.request_repaint();
         }
         self.edit_active.is_some()
+    }
+
+    // -----------------------------------------------------------------------
+    // Разбор PDF на страницы-JPG
+    // -----------------------------------------------------------------------
+
+    fn request_pdf_split(&mut self, item_id: u64, ctx: &egui::Context) {
+        if self.split_pending.contains(&item_id) {
+            return;
+        }
+        let Some(item) = self
+            .items
+            .iter()
+            .find(|i| i.id == item_id && i.kind == ItemKind::Pdf)
+        else {
+            return;
+        };
+        let path = item.source_path.clone();
+        let stem = Path::new(&item.original_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "PDF".to_string());
+        let dest_dir = self.paths.temp_dir.join(format!("pdfsplit_{item_id}"));
+        let _ = fs::remove_dir_all(&dest_dir);
+        if let Err(err) = fs::create_dir_all(&dest_dir) {
+            self.toast(
+                ToastKind::Error,
+                format!("Не удалось подготовить папку для разбора PDF: {err}"),
+            );
+            return;
+        }
+        let job = SplitJob {
+            item_id,
+            path,
+            dest_dir,
+            stem,
+        };
+        if self.split_job_tx.send(job).is_err() {
+            self.toast(ToastKind::Error, "Обработчик PDF недоступен.");
+            return;
+        }
+        self.split_pending.insert(item_id);
+        log::info!("запуск разбора PDF на страницы: элемент {item_id}");
+        ctx.request_repaint();
+    }
+
+    fn poll_split(&mut self, ctx: &egui::Context) -> bool {
+        while let Ok(res) = self.split_res_rx.try_recv() {
+            self.split_pending.remove(&res.item_id);
+            let Some(index) = self.items.iter().position(|i| i.id == res.item_id) else {
+                // Элемент уже удалён из списка — убираем временные страницы.
+                if let Ok(pages) = res.result {
+                    for page in pages {
+                        let _ = fs::remove_file(&page.path);
+                    }
+                }
+                ctx.request_repaint();
+                continue;
+            };
+            match res.result {
+                Ok(pages) if !pages.is_empty() => {
+                    let was_selected = self.selected == Some(res.item_id);
+                    let mut new_items = Vec::with_capacity(pages.len());
+                    let mut new_ids = Vec::with_capacity(pages.len());
+                    for page in &pages {
+                        let id = self.next_id;
+                        self.next_id += 1;
+                        new_ids.push(id);
+                        new_items.push(DocItem {
+                            id,
+                            kind: ItemKind::Image,
+                            source_path: page.path.clone(),
+                            original_name: page.name.clone(),
+                            size: page.size,
+                            modified: fs::metadata(&page.path)
+                                .ok()
+                                .and_then(|m| m.modified().ok()),
+                            pages: Some(1),
+                            scan_dims: None,
+                        });
+                    }
+                    let count = new_items.len();
+                    let first_id = new_ids[0];
+                    // Заменяем PDF-элемент страницами на том же месте списка.
+                    self.items.remove(index);
+                    let tail = self.items.split_off(index);
+                    self.items.extend(new_items);
+                    self.items.extend(tail);
+                    for (id, page) in new_ids.iter().zip(pages.iter()) {
+                        self.thumbs.insert(
+                            *id,
+                            ThumbState {
+                                texture: None,
+                                dims: (0, 0),
+                                loading: true,
+                                error: None,
+                            },
+                        );
+                        let _ = self.thumb_job_tx.send(ThumbJob {
+                            id: *id,
+                            kind: ItemKind::Image,
+                            path: page.path.clone(),
+                        });
+                    }
+                    if was_selected {
+                        self.selected = Some(first_id);
+                        self.preview_page = 0;
+                        self.preview_key = None;
+                        self.preview = PreviewState::default();
+                        self.preview_generation += 1;
+                        self.zoom_mode = ZoomMode::Fit;
+                    }
+                    log::info!("PDF разобран: элемент {} → {} стр.", res.item_id, count);
+                    self.toast(
+                        ToastKind::Success,
+                        format!("PDF разобран на страницы: {count} JPG."),
+                    );
+                }
+                Ok(_) => {
+                    self.toast(ToastKind::Warning, "В PDF нет страниц.");
+                }
+                Err(err) => {
+                    log::warn!("не удалось разобрать PDF: {err}");
+                    self.toast(
+                        ToastKind::Error,
+                        format!("Не удалось разобрать PDF: {err}"),
+                    );
+                }
+            }
+            ctx.request_repaint();
+        }
+        !self.split_pending.is_empty()
     }
 
     // -----------------------------------------------------------------------
@@ -2034,6 +2221,9 @@ impl ScanToPdfApp {
         if self.poll_updates(ctx) {
             busy = true;
         }
+        if self.poll_split(ctx) {
+            busy = true;
+        }
         busy
     }
 
@@ -2096,6 +2286,18 @@ fn row_button(
     danger: bool,
     p: &Palette,
 ) -> bool {
+    enabled && row_button_response(ui, painter, rect, glyph, enabled, danger, p).clicked()
+}
+
+fn row_button_response(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    glyph: &str,
+    enabled: bool,
+    danger: bool,
+    p: &Palette,
+) -> egui::Response {
     let id = Id::unique(("row_btn", rect.left().to_bits(), rect.top().to_bits(), glyph));
     let resp = ui.interact(
         rect,
@@ -2129,7 +2331,7 @@ fn row_button(
     if enabled && hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    enabled && resp.clicked()
+    resp
 }
 
 fn modal_icon(ui: &mut Ui, glyph: &str, fg: Color32, bg: Color32) {
@@ -2325,6 +2527,8 @@ impl ScanToPdfApp {
             ("Сохранение…", p.accent)
         } else if self.edit_active.is_some() {
             ("Обработка изображения…", p.accent)
+        } else if !self.split_pending.is_empty() {
+            ("Разбор PDF на страницы…", p.accent)
         } else if self.update_download.is_some() {
             ("Загрузка обновления…", p.accent)
         } else if self.scanners_loading {
@@ -2872,18 +3076,29 @@ impl ScanToPdfApp {
                         Pos2::new(down_rect.left() - 2.0 - 24.0, btn_y),
                         Vec2::splat(24.0),
                     );
+                    // Для PDF перед стрелками сортировки — кнопка «разобрать по файлам» (✂).
+                    let split_rect = if row.kind == ItemKind::Pdf {
+                        Some(Rect::from_min_size(
+                            Pos2::new(up_rect.left() - 2.0 - 24.0, btn_y),
+                            Vec2::splat(24.0),
+                        ))
+                    } else {
+                        None
+                    };
                     let hover_pos = ui.ctx().pointer_interact_pos();
                     let over_buttons = hover_pos
                         .map(|pos| {
                             up_rect.contains(pos)
                                 || down_rect.contains(pos)
                                 || del_rect.contains(pos)
+                                || split_rect.is_some_and(|r| r.contains(pos))
                         })
                         .unwrap_or(false);
 
                     // Текст.
                     let text_x = thumb_rect.right() + 12.0;
-                    let text_max_right = up_rect.left() - 8.0;
+                    let text_max_right =
+                        split_rect.map_or(up_rect.left(), |r| r.left()) - 8.0;
                     let max_w = (text_max_right - text_x).max(10.0);
                     let name_font = semibold(13.0);
                     let name = truncate_to_width(ui, &row.name, name_font.clone(), max_w);
@@ -2916,6 +3131,22 @@ impl ScanToPdfApp {
                     }
 
                     // Взаимодействие с кнопками.
+                    let mut split_clicked = false;
+                    if let Some(sr) = split_rect {
+                        let can_split = can_edit && !row.splitting;
+                        let glyph = if row.splitting { "…" } else { "✂" };
+                        let resp = row_button_response(
+                            ui, &painter, sr, glyph, can_split, false, &p,
+                        );
+                        let tip = if row.splitting {
+                            "PDF разбирается на страницы…"
+                        } else {
+                            "Разобрать PDF по страницам в JPG и заменить им файл"
+                        };
+                        if can_split && resp.on_hover_text(tip).clicked() {
+                            split_clicked = true;
+                        }
+                    }
                     let up_clicked = row_button(
                         ui,
                         &painter,
@@ -2951,6 +3182,9 @@ impl ScanToPdfApp {
                     }
                     if del_clicked {
                         cmds.push(ListCmd::Remove(row.id));
+                    }
+                    if split_clicked {
+                        cmds.push(ListCmd::SplitPdf(row.id));
                     }
 
                     // Клик по строке — выбор; перетаскивание — смена порядка.
