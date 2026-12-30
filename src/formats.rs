@@ -75,7 +75,7 @@ pub enum ExportFormat {
 impl ExportFormat {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Folder => "Папка с JPEG",
+            Self::Folder => "Папка с файлами",
             Self::Zip => "ZIP-архив",
             Self::Pdf => "PDF-документ",
         }
