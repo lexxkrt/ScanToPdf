@@ -1,0 +1,64 @@
+[package]
+name = "scantopdf"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.95"
+description = "ScanToPdf — сканирование, сборка и сохранение документов в Windows"
+build = "build.rs"
+
+[[bin]]
+name = "ScanToPdf"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = [
+    "wgpu",
+    "glow",
+    "default_fonts",
+    "accesskit",
+    "clipboard",
+    "links",
+] }
+pagescan = "0.1.2"
+image = { version = "0.25.10", default-features = false, features = [
+    "jpeg",
+    "png",
+    "bmp",
+    "tiff",
+    "gif",
+    "webp",
+] }
+rfd = { version = "0.18.0", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+directories = "6.0"
+log = "0.4"
+zip = { version = "=2.4.2", default-features = false }
+lopdf = { version = "0.48.0", default-features = false }
+windows = { version = "0.101.0", features = [
+    "Data_Pdf",
+    "Foundation",
+    "Graphics_Imaging",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Networking_WinHttp",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+sha2 = "0.10"
+wait-timeout = "0.2"
+url = "2.5"
+quick-xml = "0.37"
+ab_glyph = "0.2"
+pollster = "1.0"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"
