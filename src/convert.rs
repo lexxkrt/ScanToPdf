@@ -281,13 +281,23 @@ fn find_produced_pdf(dir: &Path, source: &Path) -> Option<PathBuf> {
 const WORD_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $in = $env:SCANTOPDF_WORD_IN
 $out = $env:SCANTOPDF_WORD_OUT
+$pidFile = $env:SCANTOPDF_WORD_PIDS
 $word = $null
 $doc = $null
+$newPids = @()
 try {
+    $before = @(Get-Process -Name WINWORD -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $word = New-Object -ComObject Word.Application
+    $newPids = @(Get-Process -Name WINWORD -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object { $_.Id })
+    if ($pidFile) { try { Set-Content -LiteralPath $pidFile -Value ($newPids -join ',') -Encoding ASCII } catch {} }
     $word.Visible = $false
     $word.DisplayAlerts = 0
-    $doc = $word.Documents.Open($in, $false, $true)
+    try { $word.AutomationSecurity = 3 } catch {}
+    try { $word.Options.ConfirmConversions = $false } catch {}
+    try { $word.Options.UpdateLinksAtOpen = $false } catch {}
+    try { $word.Options.SaveNormalPrompt = $false } catch {}
+    # Полный набор параметров Open: без диалогов подтверждения и выбора кодировки, только чтение.
+    $doc = $word.Documents.Open($in, $false, $true, $false, '', '', $false, '', '', 0, 0, $false, $false, 0, $true)
     try {
         $doc.ExportAsFixedFormat($out, 17)
     } catch {
@@ -298,21 +308,66 @@ try {
     if (-not (Test-Path -LiteralPath $out)) { throw 'Word did not produce a PDF file' }
 } finally {
     if ($doc -ne $null) { try { $doc.Close([ref]$false) } catch {} }
-    if ($word -ne $null) { try { $word.Quit() } catch {} }
+    if ($word -ne $null) { try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($word) } catch {} }
+    [GC]::Collect()
+    Start-Sleep -Milliseconds 400
+    # Наш скрытый экземпляр Word запущен только для конвертации: принудительно завершаем его.
+    # Обычный Quit() при открытом диалоговом окне Word зависает с сообщением «Невозможно закрыть...».
+    foreach ($procId in $newPids) {
+        try {
+            $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
+            if ($p -and -not $p.HasExited) { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }
+        } catch {}
+    }
+    if ($pidFile) { Remove-Item -LiteralPath $pidFile -ErrorAction SilentlyContinue }
 }
 "#;
+
+/// Принудительно завершает процессы Word, записанные скриптом в `pid_file`
+/// (на случай зависания или таймаута: чтобы скрытый Word не оставался с диалогами).
+fn kill_word_pids(pid_file: &Path) {
+    let Ok(text) = fs::read_to_string(pid_file) else {
+        return;
+    };
+    for part in text.split(|c: char| matches!(c, ',' | ';' | '\n' | '\r')) {
+        if let Ok(pid) = part.trim().parse::<u32>() {
+            if pid != 0 {
+                kill_process(pid);
+            }
+        }
+    }
+    let _ = fs::remove_file(pid_file);
+}
+
+#[cfg(windows)]
+fn kill_process(pid: u32) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let _ = cmd.status();
+}
+
+#[cfg(not(windows))]
+fn kill_process(_pid: u32) {}
 
 fn convert_with_word(source: &Path, output_pdf: &Path, work_root: &Path) -> Result<(), String> {
     let dir = work_dir(work_root, "word")?;
     let script = dir.join("word_to_pdf.ps1");
     let probe = dir.join("word_probe.pdf");
+    let pid_file = dir.join("word_pids.txt");
     fs::write(&script, WORD_SCRIPT).map_err(|e| e.to_string())?;
     let source_abs = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+    // Word через COM не открывает verbatim-пути вида \\?\C:\... — убираем префикс.
+    let word_in = crate::util::strip_verbatim_prefix(&source_abs);
     let mut cmd = Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
-        .env("SCANTOPDF_WORD_IN", &source_abs)
+        .env("SCANTOPDF_WORD_IN", &word_in)
         .env("SCANTOPDF_WORD_OUT", &probe)
+        .env("SCANTOPDF_WORD_PIDS", &pid_file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -325,14 +380,18 @@ fn convert_with_word(source: &Path, output_pdf: &Path, work_root: &Path) -> Resu
         Ok(None) => {
             let _ = child.kill();
             let _ = child.wait();
+            kill_word_pids(&pid_file);
             let _ = fs::remove_dir_all(&dir);
             return Err("превышено время ожидания (120 с)".into());
         }
         Err(e) => {
+            kill_word_pids(&pid_file);
             let _ = fs::remove_dir_all(&dir);
             return Err(format!("ошибка ожидания процесса: {e}"));
         }
     };
+    // Страховка: если скрипт не успел завершить запущенный им скрытый Word.
+    kill_word_pids(&pid_file);
     let result = (|| -> Result<(), String> {
         if !status.success() {
             return Err(format!("PowerShell/Word завершились с кодом {status}"));

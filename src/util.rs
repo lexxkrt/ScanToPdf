@@ -61,6 +61,19 @@ pub fn sanitize_filename(title: &str) -> String {
     out
 }
 
+/// Убирает verbatim-префикс `\\?\` из пути Windows (`\\?\UNC\server\share` → `\\server\share`).
+/// Некоторые приложения (например, Microsoft Word через COM) не открывают такие пути.
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Имя сканированной страницы: «Название_1.jpg».
 pub fn scan_file_name(title: &str, ordinal: usize) -> String {
     format!("{}_{}.jpg", sanitize_filename(title), ordinal)
@@ -162,6 +175,22 @@ pub fn reveal_in_explorer(path: &Path, is_dir: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_verbatim_prefix_works() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Temp\file.docx")),
+            PathBuf::from(r"C:\Temp\file.docx")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\file.docx")),
+            PathBuf::from(r"\\server\share\file.docx")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\Temp\file.docx")),
+            PathBuf::from(r"C:\Temp\file.docx")
+        );
+    }
 
     #[test]
     fn sanitize_windows_names() {
