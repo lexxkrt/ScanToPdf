@@ -80,10 +80,28 @@ pub fn version_is_newer(latest: &str, current: &str) -> bool {
 /// Разбирает JSON ответа GitHub «releases/latest».
 /// Возвращает `Ok(None)`, если установлена последняя версия или релизов ещё нет.
 pub fn parse_release(json: &str) -> Result<Option<UpdateInfo>, String> {
-    parse_release_for(json, CURRENT_VERSION)
+    parse_release_for_arch(json, CURRENT_VERSION, cfg!(target_pointer_width = "32"))
 }
 
+#[cfg(test)]
 fn parse_release_for(json: &str, current: &str) -> Result<Option<UpdateInfo>, String> {
+    parse_release_for_arch(json, current, cfg!(target_pointer_width = "32"))
+}
+
+/// Имя файла принадлежит 32-битной (win32/x86) сборке.
+fn is_x86_asset_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("win32")
+        || lower.contains("x86")
+        || lower.contains("i686")
+        || lower.contains("x32")
+}
+
+fn parse_release_for_arch(
+    json: &str,
+    current: &str,
+    want_32: bool,
+) -> Result<Option<UpdateInfo>, String> {
     let v: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("некорректный ответ сервера: {e}"))?;
     let tag = v
@@ -115,15 +133,23 @@ fn parse_release_for(json: &str, current: &str) -> Result<Option<UpdateInfo>, St
         .and_then(|a| a.as_array())
         .cloned()
         .unwrap_or_default();
-    // Сначала ищем установщик (*Setup*.exe), иначе — любой .exe из релиза.
-    let find_asset = |need_setup: bool| -> Option<&serde_json::Value> {
+    // Выбираем установщик под разрядность текущего процесса: для 32-битной сборки —
+    // файл с пометкой win32/x86/i686, для 64-битной — без неё. Сначала ищем (*Setup*.exe),
+    // затем любой .exe подходящей разрядности, и только в крайнем случае — любой .exe.
+    let find_asset = |need_setup: bool, need_arch: bool| -> Option<&serde_json::Value> {
         assets.iter().find(|a| {
             let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
             let lower = name.to_ascii_lowercase();
-            lower.ends_with(".exe") && (!need_setup || lower.contains("setup"))
+            lower.ends_with(".exe")
+                && (!need_setup || lower.contains("setup"))
+                && (!need_arch || is_x86_asset_name(name) == want_32)
         })
     };
-    let Some(asset) = find_asset(true).or_else(|| find_asset(false)) else {
+    let Some(asset) = find_asset(true, true)
+        .or_else(|| find_asset(false, true))
+        .or_else(|| find_asset(true, false))
+        .or_else(|| find_asset(false, false))
+    else {
         return Err("в релизе нет установочного файла (.exe)".into());
     };
     let asset_name = asset
@@ -537,6 +563,37 @@ mod tests {
         assert!(parse_release_for("not json", "1.0.0").is_err());
         // Без тега — ошибка.
         assert!(parse_release_for(r#"{"assets":[]}"#, "1.0.0").is_err());
+    }
+
+    #[test]
+    fn release_asset_matches_architecture() {
+        // win32-ассеты идут первыми — 64-битная сборка всё равно должна выбрать x64-установщик.
+        let json = r#"{
+            "tag_name": "v1.3.0",
+            "assets": [
+                {"name": "ScanToPdf-Setup-1.3.0-win32.exe", "size": 7, "browser_download_url": "https://example.com/setup32.exe"},
+                {"name": "ScanToPdf-win32.exe", "size": 19, "browser_download_url": "https://example.com/app32.exe"},
+                {"name": "ScanToPdf-Setup-1.3.0.exe", "size": 8, "browser_download_url": "https://example.com/setup64.exe"},
+                {"name": "ScanToPdf.exe", "size": 20, "browser_download_url": "https://example.com/app64.exe"}
+            ]
+        }"#;
+        let x64 = parse_release_for_arch(json, "1.0.0", false).unwrap().unwrap();
+        assert_eq!(x64.asset_name, "ScanToPdf-Setup-1.3.0.exe");
+        let x86 = parse_release_for_arch(json, "1.0.0", true).unwrap().unwrap();
+        assert_eq!(x86.asset_name, "ScanToPdf-Setup-1.3.0-win32.exe");
+
+        // Если для нужной разрядности установщика нет, берётся подходящий exe, а не чужой установщик.
+        let only_portable = r#"{
+            "tag_name": "v1.3.0",
+            "assets": [
+                {"name": "ScanToPdf-win32.exe", "size": 19, "browser_download_url": "https://example.com/app32.exe"},
+                {"name": "ScanToPdf-Setup-1.3.0.exe", "size": 8, "browser_download_url": "https://example.com/setup64.exe"}
+            ]
+        }"#;
+        let x86 = parse_release_for_arch(only_portable, "1.0.0", true).unwrap().unwrap();
+        assert_eq!(x86.asset_name, "ScanToPdf-win32.exe");
+        let x64 = parse_release_for_arch(only_portable, "1.0.0", false).unwrap().unwrap();
+        assert_eq!(x64.asset_name, "ScanToPdf-Setup-1.3.0.exe");
     }
 
     #[test]

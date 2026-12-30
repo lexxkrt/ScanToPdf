@@ -11,6 +11,15 @@
 #ifndef OutputDir
   #define OutputDir "..\dist"
 #endif
+; Target architecture: "x64" (default) or "win32" (32-bit x86 build).
+#ifndef Arch
+  #define Arch "x64"
+#endif
+#if Arch == "win32"
+  #define SetupSuffix "-win32"
+#else
+  #define SetupSuffix ""
+#endif
 
 #define MyAppName "ScanToPdf"
 #define MyAppPublisher "lexxkrt"
@@ -37,15 +46,19 @@ DisableProgramGroupPage=yes
 ; run the installer silently under the current user.
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
-OutputBaseFilename=ScanToPdf-Setup-{#MyAppVersion}
+OutputBaseFilename=ScanToPdf-Setup-{#MyAppVersion}{#SetupSuffix}
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+#if Arch == "win32"
+ArchitecturesAllowed=x86compatible
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
