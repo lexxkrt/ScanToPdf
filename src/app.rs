@@ -234,6 +234,7 @@ enum ModalKind {
     ExportError(String),
     ScanError(String),
     UpdateAvailable(UpdateInfo),
+    Help,
 }
 
 #[derive(Clone, Copy)]
@@ -349,7 +350,6 @@ pub struct ScanToPdfApp {
     update_available: Option<UpdateInfo>,
     update_download: Option<(u64, u64)>,
     update_error: Option<String>,
-    update_last_checked: Option<Instant>,
     update_dismissed: Option<String>,
     update_pending_manual: bool,
     update_next_check: Instant,
@@ -605,7 +605,6 @@ impl ScanToPdfApp {
             update_available: None,
             update_download: None,
             update_error: None,
-            update_last_checked: None,
             update_dismissed: None,
             update_pending_manual: false,
             update_next_check: Instant::now() + Duration::from_secs(6 * 60 * 60),
@@ -1677,7 +1676,6 @@ impl ScanToPdfApp {
             match msg {
                 UpdateMsg::CheckDone(res) => {
                     self.update_checking = false;
-                    self.update_last_checked = Some(Instant::now());
                     let manual = self.update_pending_manual;
                     self.update_pending_manual = false;
                     match res {
@@ -1969,6 +1967,15 @@ impl ScanToPdfApp {
         if esc && self.modal.is_some() {
             self.modal = None;
         }
+        // F1 — краткая справка «Как пользоваться» (повторное нажатие закрывает).
+        let f1 = ctx.input(|i| i.key_pressed(egui::Key::F1));
+        if f1 {
+            match &self.modal {
+                Some(ModalKind::Help) => self.modal = None,
+                None => self.modal = Some(ModalKind::Help),
+                _ => {}
+            }
+        }
         let open = ctx.input(|i| {
             i.modifiers.command && i.key_pressed(egui::Key::O) && !i.modifiers.shift
         });
@@ -2178,11 +2185,26 @@ impl ScanToPdfApp {
     fn draw_top_bar(&mut self, ui: &mut Ui) {
         let p = self.pal.clone();
         let mut toggle_theme = false;
+        let mut open_update_modal = false;
         // Иконка показывает тему, на которую переключится кнопка: солнце — на светлую, луна — на тёмную.
         let (theme_icon, theme_hint) = match self.settings.theme {
             ThemeMode::Dark => ("☀", "Переключить на светлую тему"),
             ThemeMode::Light => ("☾", "Переключить на тёмную тему"),
         };
+        // Индикатор обновления в верхней панели (рядом с кнопкой темы и чипом рендерера):
+        // показывается, только если доступна новая версия.
+        let update_chip: Option<String> = self.update_available.as_ref().map(|info| {
+            if let Some((downloaded, total)) = self.update_download {
+                let pct = if total > 0 {
+                    ((downloaded as f32 / total as f32) * 100.0).round() as i32
+                } else {
+                    0
+                };
+                format!("↑ Загрузка обновления… {pct} %")
+            } else {
+                format!("↑ Доступно обновление {}", info.version)
+            }
+        });
         let renderer_text = self.renderer_info.clone();
         Panel::top("top_bar")
             .exact_size(60.0)
@@ -2223,6 +2245,15 @@ impl ScanToPdfApp {
                             toggle_theme = true;
                         }
                         ui.add_space(6.0);
+                        if let Some(label) = &update_chip {
+                            if btn(ui, label, BtnKind::Soft, true, None, 30.0, &p)
+                                .on_hover_text("Открыть окно обновления")
+                                .clicked()
+                            {
+                                open_update_modal = true;
+                            }
+                            ui.add_space(6.0);
+                        }
                         let info_font = font(12.0);
                         let short = truncate_to_width(ui, &renderer_text, info_font.clone(), 300.0);
                         let text_w = ui
@@ -2262,6 +2293,12 @@ impl ScanToPdfApp {
                     });
                 });
             });
+        if open_update_modal {
+            if let Some(info) = self.update_available.clone() {
+                self.modal = Some(ModalKind::UpdateAvailable(info));
+                ui.ctx().request_repaint();
+            }
+        }
         if toggle_theme {
             let next = match self.settings.theme {
                 ThemeMode::Dark => ThemeMode::Light,
@@ -2358,108 +2395,9 @@ impl ScanToPdfApp {
                         self.draw_files_card(ui);
                         spacer(ui, 10.0);
                         self.draw_export_card(ui);
-                        spacer(ui, 10.0);
-                        self.draw_update_card(ui);
                         ui.add_space(10.0);
                     });
             });
-    }
-
-    fn draw_update_card(&mut self, ui: &mut Ui) {
-        let p = self.pal.clone();
-        let ctx = ui.ctx().clone();
-        let mut check_clicked = false;
-        let mut install_clicked = false;
-        let downloading = self.update_download.is_some();
-        card_frame(&p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            section_header(ui, "Обновления", None, &p);
-            spacer(ui, 8.0);
-            ui.horizontal(|ui| {
-                ui.label(rich(
-                    format!("ScanToPdf {}", updater::CURRENT_VERSION),
-                    12.5,
-                    p.text,
-                ));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let can_check = !self.update_checking && !downloading;
-                    let label = if self.update_checking {
-                        "Проверка…"
-                    } else {
-                        "Проверить"
-                    };
-                    if btn(ui, label, BtnKind::Secondary, can_check, None, 30.0, &p)
-                        .on_hover_text("Проверить наличие новой версии на GitHub")
-                        .clicked()
-                    {
-                        check_clicked = true;
-                    }
-                });
-            });
-            let (status, color) = if let Some((downloaded, total)) = self.update_download {
-                let pct = if total > 0 {
-                    ((downloaded as f32 / total as f32) * 100.0).round() as i32
-                } else {
-                    0
-                };
-                (
-                    format!(
-                        "Загрузка обновления… {pct} % ({} из {})",
-                        format_bytes(downloaded),
-                        format_bytes(total)
-                    ),
-                    p.accent,
-                )
-            } else if self.update_checking {
-                ("Проверка обновлений…".to_string(), p.text_muted)
-            } else if let Some(info) = &self.update_available {
-                (
-                    format!(
-                        "Доступно обновление {} (установлена {}).",
-                        info.version,
-                        updater::CURRENT_VERSION
-                    ),
-                    p.accent,
-                )
-            } else if let Some(err) = &self.update_error {
-                (format!("Не удалось проверить: {err}"), p.warning)
-            } else if self.update_last_checked.is_some() {
-                (
-                    format!(
-                        "Установлена последняя версия ({}).",
-                        updater::CURRENT_VERSION
-                    ),
-                    p.text_muted,
-                )
-            } else {
-                (String::new(), p.text_muted)
-            };
-            if !status.is_empty() {
-                spacer(ui, 6.0);
-                ui.add(Label::new(rich(status, 11.5, color)).wrap());
-            }
-            if let Some(info) = self.update_available.clone() {
-                if !downloading {
-                    spacer(ui, 8.0);
-                    let label = if info.asset_size > 0 {
-                        format!("Обновить до {} ({})", info.version, info.human_size())
-                    } else {
-                        format!("Обновить до {}", info.version)
-                    };
-                    if btn(ui, &label, BtnKind::Primary, true, None, 32.0, &p).clicked() {
-                        install_clicked = true;
-                    }
-                }
-            }
-        });
-        if check_clicked {
-            self.request_update_check(true, &ctx);
-        }
-        if install_clicked {
-            if let Some(info) = self.update_available.clone() {
-                self.start_update_download(info, &ctx);
-            }
-        }
     }
 
     fn draw_scanner_card(&mut self, ui: &mut Ui) {
@@ -3845,6 +3783,7 @@ impl ScanToPdfApp {
         let mut clear_requested = false;
         let mut start_update: Option<UpdateInfo> = None;
         let mut dismiss_update: Option<String> = None;
+        let mut check_update = false;
 
         egui::Modal::new(Id::unique("app_modal"))
             .frame(modal_frame(&p))
@@ -4042,6 +3981,84 @@ impl ScanToPdfApp {
                             }
                         });
                     }
+                    ModalKind::Help => {
+                        ui.set_width(560.0);
+                        modal_icon(ui, "?", p.accent, p.accent_soft);
+                        spacer(ui, 10.0);
+                        ui.label(rich_bold("Как пользоваться ScanToPdf", 18.0, p.text));
+                        spacer(ui, 8.0);
+                        ScrollArea::vertical()
+                            .id_salt("help_scroll")
+                            .max_height(430.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let sections: [(&str, &str); 8] = [
+                                    (
+                                        "1. Сканирование",
+                                        "Выберите сканер в карточке «Сканер», при необходимости задайте разрешение, цветность и режим (один лист или пакет ADF) и нажмите «Сканировать». Полученные страницы появятся в списке файлов.",
+                                    ),
+                                    (
+                                        "2. Добавление файлов",
+                                        "Нажмите «+ Добавить», перетащите файлы в окно или нажмите Ctrl+O. Поддерживаются изображения (JPG, PNG, TIFF, BMP, GIF, WEBP), PDF и документы Word (DOCX, DOC, RTF, ODT).",
+                                    ),
+                                    (
+                                        "3. Порядок и состав списка",
+                                        "Перетаскивайте строки за маркер слева или используйте кнопки ↑ и ↓, чтобы изменить порядок; ✕ удаляет файл, «Очистить» — весь список. Сканы нумеруются по порядку: Документ_1.jpg, Документ_2.jpg, …",
+                                    ),
+                                    (
+                                        "4. Просмотр",
+                                        "Кнопки ‹ и › листают страницы. «−» и «+», а также Ctrl + колесо мыши меняют масштаб, «По окну» вписывает страницу в окно, «1:1» показывает 100 %.",
+                                    ),
+                                    (
+                                        "5. Обработка сканов и картинок",
+                                        "«Выровнять» — автоматически убрать наклон документа; «Сдвиг влево» / «Сдвиг вправо» — выровнять границы страницы только за счёт пустых белых полей; «Убрать фон» — осветлить серый фон бумаги и повысить контраст, сохранив текст, таблицы, подписи и печати.",
+                                    ),
+                                    (
+                                        "6. Сохранение",
+                                        "В карточке «Сохранение» укажите имя, папку, формат (папка с JPEG, ZIP-архив или один PDF) и силу сжатия, затем нажмите кнопку сохранения. Если такое имя уже есть, приложение предложит заменить. В итоговом окне можно открыть папку с результатом.",
+                                    ),
+                                    (
+                                        "7. Обновления",
+                                        "Приложение само проверяет новые версии на GitHub при запуске и раз в 6 часов; при наличии обновления вверху окна появляется кнопка «Доступно обновление».",
+                                    ),
+                                    (
+                                        "8. Горячие клавиши",
+                                        "Ctrl+O — добавить файлы; Ctrl + колесо мыши — масштаб просмотра; F1 — эта справка; Esc — закрыть окно или диалог.",
+                                    ),
+                                ];
+                                for (title, text) in sections {
+                                    ui.label(rich_bold(title, 13.0, p.text));
+                                    ui.add(Label::new(rich(text, 12.0, p.text_muted)).wrap());
+                                    spacer(ui, 8.0);
+                                }
+                            });
+                        spacer(ui, 12.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if btn(ui, "Понятно", BtnKind::Primary, true, Some(110.0), 36.0, &p)
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            let can_check =
+                                !self.update_checking && self.update_download.is_none();
+                            let label = if self.update_checking {
+                                "Проверка…"
+                            } else {
+                                "Проверить обновления"
+                            };
+                            if btn(ui, label, BtnKind::Secondary, can_check, Some(200.0), 36.0, &p)
+                                .on_hover_text("Проверить наличие новой версии на GitHub")
+                                .clicked()
+                            {
+                                check_update = true;
+                            }
+                            ui.label(rich(
+                                format!("Версия {}", updater::CURRENT_VERSION),
+                                11.5,
+                                p.text_faint,
+                            ));
+                        });
+                    }
                 }
             });
 
@@ -4051,6 +4068,9 @@ impl ScanToPdfApp {
         }
         if let Some(info) = start_update {
             self.start_update_download(info, ctx);
+        }
+        if check_update {
+            self.request_update_check(true, ctx);
         }
         if clear_requested {
             self.clear_all();
