@@ -3816,6 +3816,13 @@ impl ScanToPdfApp {
         ScrollArea::both()
             .id_salt("preview_scroll")
             .auto_shrink([false, false])
+            // Зажать левую кнопку мыши и тянуть — документ перемещается (панорамирование).
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: egui::scroll_area::DragScroll::Always,
+                ..Default::default()
+            })
+            .on_hover_cursor(CursorIcon::Grab)
+            .on_drag_cursor(CursorIcon::Grabbing)
             .show(ui, |ui| {
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(content_w, content_h), Sense::hover());
@@ -4241,7 +4248,7 @@ impl ScanToPdfApp {
                                     ),
                                     (
                                         "4. Просмотр",
-                                        "Кнопки ‹ и › листают страницы. «−» и «+», а также Ctrl + колесо мыши меняют масштаб, «По окну» вписывает страницу в окно, «1:1» показывает 100 %.",
+                                        "Кнопки ‹ и › листают страницы. «−» и «+», а также Ctrl + колесо мыши меняют масштаб, «По окну» вписывает страницу в окно, «1:1» показывает 100 %. Увеличенный документ можно перемещать, зажав левую кнопку мыши и потянув в нужную сторону.",
                                     ),
                                     (
                                         "5. Обработка сканов и картинок",
