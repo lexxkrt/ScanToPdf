@@ -375,6 +375,8 @@ pub struct ScanToPdfApp {
     split_job_tx: mpsc::Sender<SplitJob>,
     split_res_rx: mpsc::Receiver<SplitResult>,
     split_pending: HashSet<u64>,
+    /// Папка последнего добавленного в сеансе файла (для диалога «Добавить файлы»).
+    last_add_dir: Option<PathBuf>,
 
     drag: Option<DragState>,
     row_rects: Vec<(u64, Rect)>,
@@ -659,6 +661,7 @@ impl ScanToPdfApp {
             split_job_tx,
             split_res_rx,
             split_pending: HashSet::new(),
+            last_add_dir: None,
             drag: None,
             row_rects: Vec::new(),
             format: ExportFormat::Folder,
@@ -1092,6 +1095,7 @@ impl ScanToPdfApp {
         let mut added = 0usize;
         let mut skipped = 0usize;
         let mut first_id: Option<u64> = None;
+        let mut first_dir: Option<PathBuf> = None;
         for path in paths {
             if !path.is_file() {
                 skipped += 1;
@@ -1131,6 +1135,9 @@ impl ScanToPdfApp {
                     error: None,
                 },
             );
+            if first_dir.is_none() {
+                first_dir = path.parent().filter(|p| p.is_dir()).map(|p| p.to_path_buf());
+            }
             let _ = self.thumb_job_tx.send(ThumbJob { id, kind, path });
             if first_id.is_none() {
                 first_id = Some(id);
@@ -1138,6 +1145,11 @@ impl ScanToPdfApp {
             added += 1;
         }
         if added > 0 {
+            // Запоминаем папку добавленных файлов на время сеанса: в ней же откроется
+            // следующий диалог выбора файлов.
+            if let Some(dir) = first_dir {
+                self.last_add_dir = Some(dir);
+            }
             if let Some(id) = first_id {
                 self.select_item(id);
             }
@@ -1162,8 +1174,17 @@ impl ScanToPdfApp {
             .add_filter("Изображения", IMAGE_EXTENSIONS)
             .add_filter("PDF", &["pdf"])
             .add_filter("Документы Word", WORD_EXTENSIONS);
-        let out = PathBuf::from(self.settings.output_dir.trim());
-        let start_dir = out.parent().filter(|p| p.is_dir()).map(|p| p.to_path_buf());
+        // В течение сеанса диалог открывается в папке последнего добавленного файла
+        // (независимо от того, выбран он диалогом или перетащен в окно); при первом
+        // открытии — папка рядом с папкой сохранения.
+        let start_dir = self
+            .last_add_dir
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                let out = PathBuf::from(self.settings.output_dir.trim());
+                out.parent().filter(|p| p.is_dir()).map(|p| p.to_path_buf())
+            });
         if let Some(dir) = start_dir {
             dialog = dialog.set_directory(dir);
         }
